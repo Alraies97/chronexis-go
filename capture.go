@@ -24,3 +24,7 @@ func CaptureError(err error) {
 	}
 	defaultService.capture(payload)
 }
+
+func Default() *Service {
+	return defaultService
+}
