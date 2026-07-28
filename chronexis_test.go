@@ -18,8 +18,10 @@ type mockDoer struct {
 }
 
 type mockResponse struct {
-	status int
-	err    error
+	status  int
+	err     error
+	headers map[string]string
+	body    string
 }
 
 func (m *mockDoer) Do(req *http.Request) (*http.Response, error) {
@@ -35,9 +37,14 @@ func (m *mockDoer) Do(req *http.Request) (*http.Response, error) {
 	if r.err != nil {
 		return nil, r.err
 	}
+	header := make(http.Header)
+	for k, v := range r.headers {
+		header.Set(k, v)
+	}
 	return &http.Response{
 		StatusCode: r.status,
-		Body:       io.NopCloser(strings.NewReader("")),
+		Header:     header,
+		Body:       io.NopCloser(strings.NewReader(r.body)),
 	}, nil
 }
 
@@ -103,10 +110,15 @@ func TestSendGivesUpAfterMaxRetries(t *testing.T) {
 
 func TestBufferFullDropsWithoutBlocking(t *testing.T) {
 	mock := &mockDoer{responses: []mockResponse{{status: 200}}}
+	var droppedReason atomic.Value // string
+
 	s := New("test-key", "http://example.invalid/v1/traces",
 		WithHTTPClient(mock),
 		WithBufferSize(1),
 		WithWorkers(0),
+		WithOnDrop(func(payload map[string]interface{}, reason string) {
+			droppedReason.Store(reason)
+		}),
 	)
 	defer func() {
 
@@ -123,6 +135,10 @@ func TestBufferFullDropsWithoutBlocking(t *testing.T) {
 	case <-done:
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("capture blocked on a full buffer instead of dropping")
+	}
+
+	if got, _ := droppedReason.Load().(string); got != "buffer_full" {
+		t.Fatalf("OnDrop reason = %q, want %q", got, "buffer_full")
 	}
 }
 
