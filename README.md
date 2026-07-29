@@ -72,6 +72,13 @@ service := chronexis.New(apiKey, ingestURL)
 - **`OnCapture` fires regardless of network outcome** — your own logging or
   alerting doesn't depend on Chronexis's uptime.
 
+## Changelog
+
+See [CHANGELOG.md](./CHANGELOG.md). v0.2.1 fixes two bugs found by the
+[Chronexis conformance suite](https://github.com/Alraies97/Chronexis/tree/main/conformance):
+a panicking `OnCapture` callback could crash the caller, and `Flush()`
+could report success before a payload was actually delivered.
+
 ## License
 
 See [LICENSE](./LICENSE).

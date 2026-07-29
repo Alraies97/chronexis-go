@@ -1,0 +1,44 @@
+# Changelog
+
+## v0.2.1
+
+Bugfix release. Both issues below were found and precisely reproduced by
+the [Chronexis conformance suite](https://github.com/Alraies97/Chronexis/tree/main/conformance)
+— a real, end-to-end HTTP harness that drives this SDK through its actual
+`Middleware` entry point and checks it against
+[`SDK_SPEC.md`](https://github.com/Alraies97/Chronexis/blob/main/SDK_SPEC.md),
+the shared behavior spec for any Chronexis SDK. Neither would have been
+caught by this repo's own (mock-based) unit tests alone.
+
+- **Fix: `OnCapture` callback panics are now recovered.**
+  ([#3](https://github.com/Alraies97/chronexis-go/issues/3)) A panicking
+  `OnCapture` callback previously propagated straight out of `capture()` —
+  crashing the caller via `CaptureError`, or aborting the connection with a
+  raw `EOF` via `Middleware` (since it panicked a second time inside
+  `Middleware`'s own already-fired `recover()`). `OnCapture` is now wrapped
+  in the same panic-recovery pattern `OnDrop` already had, via a shared
+  `recoverCallback` helper. A panicking `OnCapture` is now logged and
+  ignored; subsequent captures are unaffected.
+
+- **Fix: `Flush()` now waits for actual delivery, not just an empty queue.**
+  ([#4](https://github.com/Alraies97/chronexis-go/issues/4)) `Flush()`
+  previously polled the internal send queue's length, which reaches zero
+  the instant a worker *dequeues* a payload — before the HTTP request is
+  even built, let alone sent. `Flush()` could report success before a
+  payload had been dispatched at all (reproduced in ~19/20 local runs
+  against a real HTTP mock server). `Flush()` now tracks actual completion
+  via an accepted/completed counter pair, incremented only once
+  `sendWithRetry` has fully resolved a payload (delivered, permanently
+  dropped, or retries exhausted). `Close()` was already correct and is
+  unchanged.
+
+No public API signatures changed. `Version` is now `0.2.1`.
+
+## v0.1.1
+
+- Honor `429` `Retry-After` instead of retrying with generic backoff.
+- Add `Default()` to retrieve the default service instance.
+
+## v0.1.0
+
+Initial public release.
