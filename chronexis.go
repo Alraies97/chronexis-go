@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const Version = "0.2.0"
+const Version = "0.2.1"
 
 type HTTPDoer interface {
 	Do(req *http.Request) (*http.Response, error)
@@ -44,6 +44,19 @@ type Service struct {
 	// used to log a single aggregate line from Close/Flush rather than one
 	// line per dropped payload.
 	rateLimitDrops atomic.Int64
+
+	// accepted counts payloads successfully enqueued (capture(), on the
+	// s.queue <- payload branch only -- a buffer_full drop never increments
+	// this, since it never entered the queue to begin with). completed
+	// counts payloads whose processing has fully finished, one way or
+	// another: delivered, permanently dropped as rate-limited, or retries
+	// exhausted (see sendWithRetry's top-level defer). Flush waits for
+	// completed to catch up to the accepted count it saw at call time --
+	// this is the actual delivery-or-resolution signal, unlike queue
+	// length, which drops to zero the instant a worker *dequeues* an item,
+	// before sendWithRetry (and therefore any HTTP request) has even run.
+	accepted  atomic.Int64
+	completed atomic.Int64
 
 	queue   chan map[string]interface{}
 	workers int
@@ -123,30 +136,49 @@ func (s *Service) worker() {
 }
 
 func (s *Service) capture(payload map[string]interface{}) {
-	if s.onCapture != nil {
-		s.onCapture(payload)
-	}
+	s.notifyCapture(payload)
 	select {
 	case s.queue <- payload:
+		s.accepted.Add(1)
 	default:
 		log.Printf("chronexis: send buffer full, dropping crash report (path=%v)", payload["path"])
 		s.notifyDrop(payload, "buffer_full")
 	}
 }
 
-// notifyDrop invokes onDrop, if set, recovering any panic from inside it so
-// a misbehaving callback can never take down the worker goroutine calling
-// this. Must never be called while holding a lock.
+// recoverCallback runs fn, recovering and logging any panic that escapes it
+// instead of letting it propagate. Both user-supplied hooks (OnCapture,
+// OnDrop) are foreign code by contract and must never be able to crash the
+// goroutine that invokes them -- OnDrop always runs on a worker goroutine;
+// OnCapture runs on whatever goroutine called capture() (a worker never
+// calls it), which for Middleware is inside its own already-fired
+// recover(), and for CaptureError is the caller's own goroutine directly.
+func recoverCallback(name string, fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("chronexis: %s callback panicked: %v", name, r)
+		}
+	}()
+	fn()
+}
+
+// notifyCapture invokes onCapture, if set, panic-safely. Fires regardless
+// of what happens to the payload afterward (buffered, dropped, eventually
+// sent) -- that contract is unchanged by the panic recovery here.
+func (s *Service) notifyCapture(payload map[string]interface{}) {
+	if s.onCapture == nil {
+		return
+	}
+	recoverCallback("onCapture", func() { s.onCapture(payload) })
+}
+
+// notifyDrop invokes onDrop, if set, panic-safely. Must never be called
+// while holding a lock.
 func (s *Service) notifyDrop(payload map[string]interface{}, reason string) {
 	if s.onDrop == nil {
 		return
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			log.Printf("chronexis: onDrop callback panicked (reason=%s): %v", reason, r)
-		}
-	}()
-	s.onDrop(payload, reason)
+	recoverCallback(fmt.Sprintf("onDrop (reason=%s)", reason), func() { s.onDrop(payload, reason) })
 }
 
 // paused reports whether sends are currently paused because of a prior 429.
@@ -172,6 +204,12 @@ func (s *Service) extendPause(d time.Duration) {
 }
 
 func (s *Service) sendWithRetry(payload map[string]interface{}) {
+	// Marks this payload as fully resolved -- delivered, permanently
+	// dropped as rate-limited, or retries exhausted -- on every return path
+	// via defer, so Flush's completion count (see accepted/completed above)
+	// is accurate regardless of which path is taken.
+	defer s.completed.Add(1)
+
 	if s.paused() {
 		s.rateLimitDrops.Add(1)
 		s.notifyDrop(payload, "rate_limited")
@@ -295,17 +333,29 @@ func validRetryAfter(d time.Duration) bool {
 	return d > 0 && d <= maxRetryAfter
 }
 
-// Flush blocks until the send queue is empty or ctx is done. If the
-// service is currently paused after a 429, queued payloads drain
-// immediately as drops rather than being sent — Flush does not wait out
-// the pause. The number of payloads dropped this way during the call is
-// logged once as a single aggregate line, not once per payload.
+// Flush blocks until every payload accepted before this call was resolved
+// -- delivered, permanently dropped (buffer full at capture time, or
+// rate-limited), or failed after exhausting retries -- or until ctx is
+// done. It snapshots the accepted count at call time, so payloads captured
+// concurrently with or after the call are not waited on; that's what makes
+// "before this call" well-defined for concurrent callers.
+//
+// If the service is currently paused after a 429, payloads dequeued during
+// the call drain immediately as drops rather than being sent — Flush does
+// not wait out the pause, it only waits for that drop itself to be
+// recorded as resolved, which happens essentially immediately (no sleep on
+// that path). A caller that needs an actual pause to clear before exiting
+// should check separately rather than relying on Flush for that.
+//
+// The number of payloads dropped as rate-limited during the call is logged
+// once as a single aggregate line, not once per payload.
 func (s *Service) Flush(ctx context.Context) error {
 	startDrops := s.rateLimitDrops.Load()
+	target := s.accepted.Load()
 	done := make(chan struct{})
 	go func() {
-		for len(s.queue) > 0 {
-			time.Sleep(20 * time.Millisecond)
+		for s.completed.Load() < target {
+			time.Sleep(5 * time.Millisecond)
 		}
 		close(done)
 	}()
