@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const Version = "0.2.1"
+const Version = "0.2.2"
 
 type HTTPDoer interface {
 	Do(req *http.Request) (*http.Response, error)
@@ -289,10 +289,20 @@ const (
 	// over, which is the exact amplification behavior this fix exists to
 	// eliminate, just at a lower rate.
 	defaultRetryAfter = 60 * time.Second
-	// maxRetryAfter clamps implausible values (including ones a server
-	// bug could produce) so a malformed but "valid-looking" header can't
-	// pause the service for an unreasonable amount of time.
-	maxRetryAfter = 1 * time.Hour
+	// maxRetryAfter rejects implausible values (including ones a server bug
+	// could produce) so a malformed but "valid-looking" header can't pause
+	// the service for an unreasonable amount of time.
+	//
+	// Sized to the longest pause the documented protocol actually asks for.
+	// PROTOCOL.md defines two 429 shapes: limit_type "minute", whose
+	// Retry-After runs to the top of the next minute, and limit_type "day",
+	// whose Retry-After runs to UTC midnight -- approaching 24h just after a
+	// reset. This was 1 hour, which rejected every day-limit 429 for all but
+	// the last hour of the day, falling back to defaultRetryAfter. Pausing
+	// 60s when the server said "not for another 20 hours" resumes into a
+	// window that has not reset, which is the amplification this whole
+	// mechanism exists to prevent, just at a lower rate.
+	maxRetryAfter = 24 * time.Hour
 )
 
 // parseRetryAfter determines how long to pause after a 429, trying in

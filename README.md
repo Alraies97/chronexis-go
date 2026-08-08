@@ -71,6 +71,12 @@ service := chronexis.New(apiKey, ingestURL)
   doesn't lose a report but a persistent outage doesn't retry forever.
 - **`OnCapture` fires regardless of network outcome** — your own logging or
   alerting doesn't depend on Chronexis's uptime.
+- **A `429` pauses sending rather than consuming retries.** The pause length
+  comes from `Retry-After` (integer seconds, then an HTTP-date, then a
+  `retry_after` JSON body field), defaulting to 60s — the server's minute
+  window — when none of those parse. Values above 24 hours are rejected as
+  implausible rather than clamped; 24h is the ceiling because a daily-quota
+  `429` pauses until UTC midnight.
 
 ## Changelog
 

@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.2.2
+
+Bugfix release. No public API signatures changed; one internal constant did.
+
+- **Fix: `maxRetryAfter` rejected every daily-quota `Retry-After`.**
+  `maxRetryAfter` is the ceiling past which a parsed `Retry-After` is treated
+  as implausible and skipped (`SDK_SPEC.md` §3.5). It was 1 hour.
+  `PROTOCOL.md` defines two `429` shapes: `limit_type: "minute"`, whose
+  `Retry-After` runs to the top of the next minute, and `limit_type: "day"`,
+  whose `Retry-After` runs to UTC midnight — up to 24 hours. Every day-limit
+  `429` outside the final hour of the day therefore failed the check and fell
+  back to `defaultRetryAfter`, so the SDK paused 60 seconds when the server
+  had said "not for another 20 hours" and resumed into a window that had not
+  reset. That is the amplification §3.2 exists to prevent, reintroduced
+  through the validator rather than the retry path.
+
+  `maxRetryAfter` is now **24 hours**, sized to the longest pause the
+  documented protocol actually asks for. Values past it are still *skipped,
+  not clamped*, per §3.3 — a server claiming "wait a week" is malfunctioning,
+  not informing you. `defaultRetryAfter` (60s) is unchanged and already
+  matched the minute window.
+
+  The same bug existed in chronexis-python, where a 30s ceiling made it
+  considerably worse; fixed there in v0.1.1.
+
+Verified end-to-end against a live `429` over real HTTP, not only through
+the mock `HTTPDoer`: `Retry-After: 72000` now pauses 20h where it previously
+paused 60s, while `200000` is still rejected in favor of the default.
+
 ## v0.2.1
 
 Bugfix release. Both issues below were found and precisely reproduced by

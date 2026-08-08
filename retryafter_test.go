@@ -2,6 +2,7 @@ package chronexis
 
 import (
 	"net/http"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -124,6 +125,65 @@ func TestParseRetryAfter_GarbageValues_DefaultTo60s(t *testing.T) {
 				t.Fatalf("Retry-After %q parsed to %v, want default %v", v, result.retryAfter, defaultRetryAfter)
 			}
 		})
+	}
+}
+
+// PROTOCOL.md's limit_type "day" 429 carries the seconds until UTC
+// midnight, so its Retry-After approaches 24h right after a reset. The
+// ceiling was 1 hour, which rejected those for all but the last hour of the
+// day and fell back to defaultRetryAfter -- pausing 60s when the server had
+// said "not for another 20 hours".
+func TestParseRetryAfter_DayLimit_IsHonoredNotRejected(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		secs int
+		want time.Duration
+	}{
+		{"twenty hours", 72000, 72000 * time.Second},
+		{"just under the ceiling", 86399, 86399 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &mockDoer{responses: []mockResponse{
+				{status: http.StatusTooManyRequests, headers: map[string]string{
+					"Retry-After": strconv.Itoa(tc.secs),
+				}},
+			}}
+			s := New("test-key", "http://example.invalid/v1/traces", WithHTTPClient(mock))
+			defer s.Close()
+
+			result := s.attemptSend([]byte(`{}`))
+			if !result.rateLimited {
+				t.Fatalf("expected rateLimited=true, got %+v", result)
+			}
+			if result.retryAfter != tc.want {
+				t.Fatalf("Retry-After %d parsed to %v, want %v", tc.secs, result.retryAfter, tc.want)
+			}
+		})
+	}
+}
+
+// Raising the ceiling must not mean believing anything: a value past it is
+// still skipped rather than clamped, so the default applies.
+func TestParseRetryAfter_PastCeiling_StillRejected(t *testing.T) {
+	mock := &mockDoer{responses: []mockResponse{
+		{status: http.StatusTooManyRequests, headers: map[string]string{
+			"Retry-After": strconv.Itoa(int(maxRetryAfter/time.Second) + 1),
+		}},
+	}}
+	s := New("test-key", "http://example.invalid/v1/traces", WithHTTPClient(mock))
+	defer s.Close()
+
+	result := s.attemptSend([]byte(`{}`))
+	if result.retryAfter != defaultRetryAfter {
+		t.Fatalf("over-ceiling Retry-After parsed to %v, want default %v", result.retryAfter, defaultRetryAfter)
+	}
+}
+
+// The ceiling is a property of the protocol, not an arbitrary number: it has
+// to cover a full day so no legitimate day-limit value is ever rejected.
+func TestMaxRetryAfterCoversAFullDay(t *testing.T) {
+	if maxRetryAfter < 24*time.Hour {
+		t.Fatalf("maxRetryAfter = %v, too small for a limit_type=\"day\" 429, whose Retry-After runs to UTC midnight (up to 24h)", maxRetryAfter)
 	}
 }
 
