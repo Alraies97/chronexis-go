@@ -31,13 +31,13 @@ paused 60s, while `200000` is still rejected in favor of the default.
 
 ## v0.2.1
 
-Bugfix release. Both issues below were found and precisely reproduced by
-the [Chronexis conformance suite](https://github.com/Alraies97/Chronexis/tree/main/conformance)
-— a real, end-to-end HTTP harness that drives this SDK through its actual
-`Middleware` entry point and checks it against
-[`SDK_SPEC.md`](https://github.com/Alraies97/Chronexis/blob/main/SDK_SPEC.md),
-the shared behavior spec for any Chronexis SDK. Neither would have been
-caught by this repo's own (mock-based) unit tests alone.
+Bugfix release. Both issues below were found and precisely reproduced by the
+Chronexis conformance suite — an end-to-end HTTP harness that drives this SDK
+through its actual `Middleware` entry point and checks it against `SDK_SPEC.md`,
+the shared behavior spec for any Chronexis SDK. It lives in the Chronexis
+server repository, which is not public today, so there is no link to follow
+here yet. Neither bug would have been caught by this repo's own (mock-based)
+unit tests alone.
 
 - **Fix: `OnCapture` callback panics are now recovered.**
   ([#3](https://github.com/Alraies97/chronexis-go/issues/3)) A panicking

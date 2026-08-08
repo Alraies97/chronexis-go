@@ -80,10 +80,11 @@ service := chronexis.New(apiKey, ingestURL)
 
 ## Changelog
 
-See [CHANGELOG.md](./CHANGELOG.md). v0.2.1 fixes two bugs found by the
-[Chronexis conformance suite](https://github.com/Alraies97/Chronexis/tree/main/conformance):
-a panicking `OnCapture` callback could crash the caller, and `Flush()`
-could report success before a payload was actually delivered.
+See [CHANGELOG.md](./CHANGELOG.md). v0.2.2 raises the `Retry-After` ceiling
+to 24 hours so a daily-quota `429` is honored instead of rejected. v0.2.1
+fixes two bugs found by the Chronexis conformance suite — a panicking
+`OnCapture` callback could crash the caller, and `Flush()` could report
+success before a payload was actually delivered.
 
 ## License
 
